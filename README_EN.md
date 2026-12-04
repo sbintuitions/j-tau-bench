@@ -123,10 +123,12 @@ bash patches/apply.sh   # -> generates a patched copy of the repo at ./tau2-benc
 
 [Modified MIT License](LICENSE)
 
+Third-party copyright and license notices are provided in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
+
 ## Acknowledgements
 
-We thank the [tau-bench](https://github.com/sierra-research/tau2-bench) project for providing an excellent evaluation framework.
-tau-bench is released under the [MIT License](https://github.com/sierra-research/tau-bench/blob/main/LICENSE).
+We thank the [tau2-bench](https://github.com/sierra-research/tau2-bench) project for providing an excellent evaluation framework.
+tau2-bench is released under the [MIT License](https://github.com/sierra-research/tau2-bench/blob/main/LICENSE).
 
 ## Citation
 

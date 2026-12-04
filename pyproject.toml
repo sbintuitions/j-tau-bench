@@ -8,7 +8,7 @@ version = "0.2.1"
 description = "J-tau: A Fully Localized Japanese Benchmark for Tool-Agent-User Interaction"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_LICENSES"]
 authors = [
     { name = "Chihiro Yano", email = "chihiro.yano@sbintuitions.co.jp" },
     { name = "Jun Hirako", email = "jun.hirako@sbintuitions.co.jp" },

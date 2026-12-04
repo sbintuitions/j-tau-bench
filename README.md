@@ -118,10 +118,12 @@ bash patches/apply.sh   # -> ./tau2-bench-patched/ にパッチ適用済みの�
 
 [Modified MIT License](LICENSE)
 
+サードパーティの著作権およびライセンス表示は [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) を参照してください。
+
 ## 謝辞
 
-優れた評価フレームワークを提供してくださった [tau-bench](https://github.com/sierra-research/tau2-bench) プロジェクトに感謝します。
-tau-bench は [MIT ライセンス](https://github.com/sierra-research/tau-bench/blob/main/LICENSE) のもとで公開されています。
+優れた評価フレームワークを提供してくださった [tau2-bench](https://github.com/sierra-research/tau2-bench) プロジェクトに感謝します。
+tau2-bench は [MIT ライセンス](https://github.com/sierra-research/tau2-bench/blob/main/LICENSE) のもとで公開されています。
 
 ## 引用
 
