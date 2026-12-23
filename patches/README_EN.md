@@ -22,6 +22,8 @@ even with the patches applied, results from J-tau and tau-bench are not directly
 | [`0003-exclude-user-error-from-metrics.patch`](0003-exclude-user-error-from-metrics.patch) | Excludes `USER_ERROR` from metrics and retries it |
 | [`0004-nl-assertions-config.patch`](0004-nl-assertions-config.patch) | Makes the NL Assertions evaluation model/api_base configurable via env vars |
 | [`0005-user-review-critical-severity.patch`](0005-user-review-critical-severity.patch) | Fixes critical user errors being dropped by the user-mode review judge |
+| [`0006-text-and-tool-call-same-message.patch`](0006-text-and-tool-call-same-message.patch) | Allows a message body and tool calls in the same message |
+| [`0007-drop-valid-json-instruction.patch`](0007-drop-valid-json-instruction.patch) | Drops the "generate valid JSON" instruction from the main agent prompt |
 
 ### 1. Orchestrator error-handling fix (`0001-orchestrator-error-classification.patch`)
 
@@ -93,6 +95,38 @@ or `"critical_hindered"`, but the Pydantic schema for `UserOnlyReviewError.sever
 `critical_hindered`, constructing `UserOnlyReviewError` raised a validation error and that critical user
 error was silently lost. This patch aligns the schema to
 `Literal["minor", "critical_helped", "critical_hindered"]`.
+
+### 6. Allow a message body and tool calls in the same message (`0006-text-and-tool-call-same-message.patch`)
+
+- **Target files**: `src/tau2/agent/llm_agent.py`, `src/tau2/agent/base/participant.py`, `src/tau2/agent/base_agent.py`, `src/tau2/user/user_simulator_base.py`, `src/tau2/user/user_simulator.py`, `src/tau2/orchestrator/orchestrator.py`, `src/tau2/agent/AGENTS.md`, `src/tau2/agent/README.md`, `src/tau2/agent/base/README.md`
+
+Recent LLMs are largely designed to allow a single message to carry both a text body and tool calls
+at the same time. To align with the expected behavior of most modern models, this patch relaxes
+tau-bench's restriction: an agent could only either send a message or make a tool call in a single
+turn, and the system prompt explicitly forbade doing both at the same time.
+
+- Introduces `observe_message()` on `HalfDuplexParticipant` / `HalfDuplexAgent` / `HalfDuplexUser` to
+  record a received message into the state; `LLMAgent` / `UserSimulator` are refactored to override
+  or delegate to it
+- The Orchestrator no longer drops the text of a tool call message that also carries a body: the text
+  is recorded into the recipient's (agent / user) history as a text-only message via `observe_message()`
+  (messages containing `STOP` / `TRANSFER` / `OUT_OF_SCOPE` are excluded)
+- History construction is unified into `_get_agent_history()` / `_get_user_history()`, which preserve
+  the text of mixed messages
+- The agent system prompt (`AGENT_INSTRUCTION`) is updated from "either/or" to "both allowed"
+
+### 7. Drop the "generate valid JSON" instruction from the main agent prompt (`0007-drop-valid-json-instruction.patch`)
+
+- **Target file**: `src/tau2/agent/llm_agent.py`
+
+Removes the sentence "Always make sure you generate valid JSON only." from the main agent's system
+prompt (`AGENT_INSTRUCTION`). Tool calls are made through the API's function calling, so forcing the
+message body to be valid JSON is unnecessary; J-tau's Japanese prompt does not contain this sentence.
+This removes it from the English prompt as well for parity. Note that the hunk context assumes 0006
+has been applied, so apply it together with 0006.
+
+The same sentence remains in the GT agent (`AGENT_GT_INSTRUCTION`) and solo agent
+(`AGENT_SOLO_INSTRUCTION`) prompts, which J-tau also keeps, so they are out of scope.
 
 ## How to apply
 

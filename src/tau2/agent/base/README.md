@@ -47,6 +47,9 @@ class HalfDuplexParticipant(ABC, Generic[InputMessageType, OutputMessageType, St
     @abstractmethod
     def get_init_state(self, message_history: Optional[list[Message]] = None) -> StateType:
         """Get initial state."""
+
+    def observe_message(self, message: InputMessageType, state: StateType) -> StateType:
+        """Record an incoming message without generating a response."""
     
     def stop(self, message=None, state=None) -> None:
         """Stop the participant (cleanup)."""

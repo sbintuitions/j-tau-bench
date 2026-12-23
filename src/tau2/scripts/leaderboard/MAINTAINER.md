@@ -13,6 +13,7 @@ When someone opens a PR with a new `submission.json`:
 ### 1. Review the PR
 
 Check the submission.json manually:
+
 - Directory name follows `{model_name}_{org}_{date}` convention
 - `manifest.json` is updated (correct array: `submissions`, `voice_submissions`, or `legacy_submissions`)
 - `submission_type` is `"standard"` or `"custom"` (if custom: check `methodology.notes` and `references`)
@@ -31,6 +32,7 @@ mkdir -p /tmp/review-trajectories
 ```
 
 The trajectory source should contain either:
+
 - **Text**: One or more `results.json` (or `*.json`) files, one per domain
 - **Voice**: One or more experiment directories, each containing `results.json` + `simulations/` + `artifacts/*/audio/`
 
@@ -49,12 +51,14 @@ python -m tau2.scripts.leaderboard.review_submission \
 ```
 
 The script will:
+
 1. Parse the PR's `submission.json`
-2. Load and validate trajectory files (format, task coverage, trial counts)
-3. Recompute metrics and compare against submitted scores
-4. Update `submission.json` with `trajectories_available: true` and `trajectory_files`
-5. (With `--upload`) Upload trajectories and updated `submission.json` to S3
-6. (With `--upload`) Verify the upload (HTTP 200, file sizes match)
+1. Load and validate trajectory files (format, task coverage, trial counts)
+1. Recompute metrics and compare against submitted scores
+1. (Voice) Recompute `interaction_metrics` from the tick data, replacing any submitter-provided values
+1. Update `submission.json` with `trajectories_available: true` and `trajectory_files`
+1. (With `--upload`) Upload trajectories and updated `submission.json` to S3
+1. (With `--upload`) Verify the upload (HTTP 200, file sizes match)
 
 ### 4. Verify upload separately (optional)
 
@@ -102,15 +106,36 @@ aws s3 rm s3://sierra-tau-bench-public/submissions/<dir>/trajectories/<file> --p
 aws s3 cp /local/path s3://sierra-tau-bench-public/submissions/<dir>/trajectories/<file> --profile tau-bench-ci
 ```
 
+## Backfilling Interaction Metrics
+
+If the interaction-metric code changes in a way that warrants recomputation
+(major refactor — see `INTERACTION_METRICS_VERSION`), or a voice submission is
+missing its `interaction_metrics` block, recompute from the public S3
+trajectories:
+
+```bash
+# All voice submissions in the manifest (downloads trajectories to ~/.cache/tau2/)
+python -m tau2.scripts.leaderboard.backfill_interaction_metrics
+
+# Specific submissions, or a dry run
+python -m tau2.scripts.leaderboard.backfill_interaction_metrics \
+  --submissions gpt-realtime-2_openai_2026-06-24 --dry-run
+```
+
+The script patches the local `web/leaderboard/public/submissions/<dir>/submission.json`
+files; commit them via PR and the GitHub Actions sync pushes them to S3.
+
 ## Troubleshooting
 
 ### Large voice trajectory files get corrupted during upload
 
 Files over ~500 MB can get corrupted during S3 multipart upload. Symptoms:
+
 - S3 file size differs from local
 - JSON parse errors when fetching from S3
 
 Verify integrity:
+
 ```bash
 # Compare local vs S3 sizes
 local_size=$(stat -f%z /local/path/results.json)

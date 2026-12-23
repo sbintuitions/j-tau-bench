@@ -28,6 +28,8 @@ PATCHES=(
   "${SCRIPT_DIR}/0003-exclude-user-error-from-metrics.patch"
   "${SCRIPT_DIR}/0004-nl-assertions-config.patch"
   "${SCRIPT_DIR}/0005-user-review-critical-severity.patch"
+  "${SCRIPT_DIR}/0006-text-and-tool-call-same-message.patch"
+  "${SCRIPT_DIR}/0007-drop-valid-json-instruction.patch"
 )
 
 for p in "${PATCHES[@]}"; do

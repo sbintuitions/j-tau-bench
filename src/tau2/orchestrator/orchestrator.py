@@ -30,6 +30,9 @@ from tau2.environment.environment import Environment, EnvironmentInfo
 from tau2.orchestrator.modes import CommunicationMode
 from tau2.user.user_simulator import DummyUser, UserSimulator, UserState
 from tau2.user.user_simulator_base import (
+    OUT_OF_SCOPE,
+    STOP,
+    TRANSFER,
     HalfDuplexUser,
     UserError,
     is_valid_user_history_message,
@@ -383,9 +386,11 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
             - MultiToolMessage: Wraps multiple tool messages when multiple tool calls are made
 
         Message Content Rules:
-            1. Messages must contain EITHER text content OR tool calls, never both
-            2. Messages cannot be empty (must have either text or tool calls)
-            3. Tool calls must be followed by corresponding tool messages from the environment
+            1. Messages may contain both text content and tool calls
+            2. Text from a mixed message is observed by the recipient without an extra response turn
+            3. Messages cannot be empty (must have either text or tool calls)
+            4. Tool calls must be followed by corresponding tool messages from the environment
+            5. With communication validation enabled, messages must contain either text or tool calls, not both
 
         Communication Flow:
             - AGENT -> USER: Agent sends text response to user
@@ -499,6 +504,53 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
             f"user={self.user.__class__.__name__}"
         )
 
+    @staticmethod
+    def _get_mixed_text_message(
+        message: Message,
+    ) -> Optional[AssistantMessage | UserMessage]:
+        """Extract observable text from a mixed message without its tool calls."""
+        if not isinstance(message, (AssistantMessage, UserMessage)):
+            return None
+        if not message.is_tool_call() or not message.has_text_content():
+            return None
+        if any(token in message.content for token in (STOP, TRANSFER, OUT_OF_SCOPE)):
+            return None
+        return message.model_copy(update={"tool_calls": None})
+
+    @classmethod
+    def _get_agent_history(cls, messages: list[Message]) -> list[Message]:
+        history = []
+        for message in messages:
+            if is_valid_agent_history_message(message):
+                history.append(message)
+            elif text_message := cls._get_mixed_text_message(message):
+                history.append(text_message)
+        return history
+
+    @classmethod
+    def _get_user_history(cls, messages: list[Message]) -> list[Message]:
+        history = []
+        for message in messages:
+            if is_valid_user_history_message(message):
+                history.append(message)
+            elif text_message := cls._get_mixed_text_message(message):
+                history.append(text_message)
+        return history
+
+    def _observe_mixed_text(self) -> None:
+        """Add mixed-message text to the recipient's history without a response."""
+        if self.validate_communication or self.done or self.solo_mode:
+            return
+        text_message = self._get_mixed_text_message(self.message)
+        if text_message is None:
+            return
+        if self.from_role == Role.USER:
+            self.agent_state = self.agent.observe_message(
+                text_message, self.agent_state
+            )
+        elif self.from_role == Role.AGENT:
+            self.user_state = self.user.observe_message(text_message, self.user_state)
+
     def initialize(self):
         """
         Initialize the orchestrator.
@@ -559,18 +611,15 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
                 else:  # Last message is for the environment
                     self.to_role = Role.ENV
                 self.agent_state = self.agent.get_init_state(
-                    message_history=[
-                        msg
-                        for msg in message_history
-                        if is_valid_agent_history_message(msg)
-                    ]
+                    message_history=self._get_agent_history(message_history)
+                )
+                user_history = (
+                    message_history
+                    if last_message.is_tool_call()
+                    else message_history[:-1]
                 )
                 self.user_state = self.user.get_init_state(
-                    message_history=[
-                        msg
-                        for msg in message_history[:-1]
-                        if is_valid_user_history_message(msg)
-                    ]
+                    message_history=self._get_user_history(user_history)
                 )
                 self.message = last_message
                 if self.agent.is_stop(last_message):
@@ -584,18 +633,15 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
                 else:  # Last message is for the environment
                     self.to_role = Role.ENV
                 self.user_state = self.user.get_init_state(
-                    message_history=[
-                        msg
-                        for msg in message_history
-                        if is_valid_user_history_message(msg)
-                    ]
+                    message_history=self._get_user_history(message_history)
+                )
+                agent_history = (
+                    message_history
+                    if last_message.is_tool_call()
+                    else message_history[:-1]
                 )
                 self.agent_state = self.agent.get_init_state(
-                    message_history=[
-                        msg
-                        for msg in message_history[:-1]
-                        if is_valid_agent_history_message(msg)
-                    ]
+                    message_history=self._get_agent_history(agent_history)
                 )
                 self.message = last_message
                 self.done = UserSimulator.is_stop(last_message)
@@ -607,34 +653,18 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
                 if last_message.requestor == "assistant":
                     self.to_role = Role.AGENT
                     self.agent_state = self.agent.get_init_state(
-                        message_history=[
-                            msg
-                            for msg in message_history[:-1]
-                            if is_valid_agent_history_message(msg)
-                        ]
+                        message_history=self._get_agent_history(message_history[:-1])
                     )
                     self.user_state = self.user.get_init_state(
-                        message_history=[
-                            msg
-                            for msg in message_history
-                            if is_valid_user_history_message(msg)
-                        ]
+                        message_history=self._get_user_history(message_history)
                     )
                 else:
                     self.to_role = Role.USER
                     self.agent_state = self.agent.get_init_state(
-                        message_history=[
-                            msg
-                            for msg in message_history
-                            if is_valid_agent_history_message(msg)
-                        ]
+                        message_history=self._get_agent_history(message_history)
                     )
                     self.user_state = self.user.get_init_state(
-                        message_history=[
-                            msg
-                            for msg in message_history[:-1]
-                            if is_valid_user_history_message(msg)
-                        ]
+                        message_history=self._get_user_history(message_history[:-1])
                     )
                 self.message = last_message
             else:
@@ -911,6 +941,7 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
             self.from_role = Role.USER
             if user_msg.is_tool_call():
                 self.to_role = Role.ENV
+                self._observe_mixed_text()
             else:
                 self.to_role = Role.AGENT
         # USER/ENV -> AGENT
@@ -936,6 +967,7 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
             self.from_role = Role.AGENT
             if agent_msg.is_tool_call():
                 self.to_role = Role.ENV
+                self._observe_mixed_text()
             else:
                 self.to_role = Role.USER
                 # In solo mode, there is no user, so if the message is not a tool call and not a stop, then we end and report an agent error

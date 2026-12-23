@@ -140,6 +140,18 @@ class HalfDuplexUser(
         self.instructions = instructions
         self.tools = tools
 
+    def observe_message(
+        self, message: ValidUserInputMessage, state: UserStateType
+    ) -> UserStateType:
+        """Add an incoming message to the history without generating a response."""
+        if isinstance(message, MultiToolMessage):
+            state.messages.extend(message.tool_messages)
+        elif isinstance(message, ToolMessage):
+            state.messages.append(message)
+        elif message.has_content() or message.is_tool_call():
+            state.messages.append(message)
+        return state
+
     def stop(
         self,
         message: Optional[ValidUserInputMessage] = None,

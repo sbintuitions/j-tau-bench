@@ -72,6 +72,18 @@ class HalfDuplexAgent(
         self.tools = tools
         self.domain_policy = domain_policy
 
+    def observe_message(
+        self, message: ValidAgentInputMessage, state: AgentState
+    ) -> AgentState:
+        """Add an incoming message to the history without generating a response."""
+        if not hasattr(state, "messages"):
+            return super().observe_message(message, state)
+        if isinstance(message, MultiToolMessage):
+            state.messages.extend(message.tool_messages)
+        elif message is not None:
+            state.messages.append(message)
+        return state
+
     def stop(
         self,
         message: Optional[ValidAgentInputMessage] = None,

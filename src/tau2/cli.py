@@ -263,7 +263,7 @@ def add_run_args(parser):
     parser.add_argument(
         "--reasoning-effort",
         type=str,
-        choices=["minimal", "low", "medium", "high"],
+        choices=["minimal", "low", "medium", "high", "xhigh"],
         default=None,
         help="Reasoning effort for thinking models. Only applies to providers that support it (e.g. OpenAI).",
     )
@@ -761,6 +761,11 @@ def main():
         "--output-dir",
         help="Directory to save updated trajectory files with recomputed rewards. If not provided, only displays metrics.",
     )
+    evaluate_parser.add_argument(
+        "--fresh-tasks",
+        action="store_true",
+        help="Re-grade against the current task definitions from the data directory instead of the ones embedded in each results file.",
+    )
     evaluate_parser.set_defaults(func=lambda args: run_evaluate_trajectories(args))
 
     # Review command - LLM-based conversation review
@@ -915,6 +920,26 @@ def main():
     )
     submit_verify_parser.set_defaults(func=lambda args: run_verify_trajectories(args))
 
+    # Submit interaction-metrics subcommand
+    submit_im_parser = submit_subparsers.add_parser(
+        "interaction-metrics",
+        help="Compute voice interaction metrics (latency, responsiveness, "
+        "interrupts, selectivity) from full-duplex trajectories",
+    )
+    submit_im_parser.add_argument(
+        "input_paths",
+        nargs="+",
+        help="Voice experiment directories (results.json + simulations/) or a "
+        "parent directory such as a submission's trajectories/ dir",
+    )
+    submit_im_parser.add_argument(
+        "--output",
+        "-o",
+        default=None,
+        help="Optional path to write the interaction_metrics JSON block",
+    )
+    submit_im_parser.set_defaults(func=lambda args: run_interaction_metrics(args))
+
     # Convert results format command
     convert_parser = subparsers.add_parser(
         "convert-results",
@@ -1001,7 +1026,9 @@ def run_evaluate_trajectories(args):
 
     logger.configure(handlers=[{"sink": sys.stderr, "level": "ERROR"}])
 
-    evaluate_trajectories(args.paths, args.output_dir)
+    evaluate_trajectories(
+        args.paths, args.output_dir, fresh_tasks=getattr(args, "fresh_tasks", False)
+    )
 
 
 def run_review(args):
@@ -1075,6 +1102,18 @@ def run_validate_submission(args):
     from tau2.scripts.leaderboard.prepare_submission import validate_submission
 
     validate_submission(submission_dir=args.submission_dir)
+
+
+def run_interaction_metrics(args):
+    """Run the interaction metrics computation command."""
+    from tau2.scripts.leaderboard.compute_interaction_metrics import (
+        compute_interaction_metrics,
+    )
+
+    compute_interaction_metrics(
+        input_paths=args.input_paths,
+        output_path=args.output,
+    )
 
 
 def run_manual_mode():

@@ -1,0 +1,408 @@
+diff --git a/src/tau2/agent/AGENTS.md b/src/tau2/agent/AGENTS.md
+index 539ce712..707fc26b 100644
+--- a/src/tau2/agent/AGENTS.md
++++ b/src/tau2/agent/AGENTS.md
+@@ -12,6 +12,8 @@
+ | Half-duplex (turn-based text) | `HalfDuplexAgent` | `generate_next_message()` |
+ | Full-duplex (streaming/voice) | `FullDuplexAgent` | `get_next_chunk()` |
+ 
++Half-duplex participants also provide `observe_message(message, state)`: it only updates the conversation history, without calling the LLM or generating a response. The orchestrator uses it to deliver the text portion of a mixed text-and-tool-call message while preserving the normal tool route. States without a `messages` history require a custom override.
++
+ ### Constructor Contract
+ 
+ Both base classes MUST accept: `__init__(self, tools: list[Tool], domain_policy: str)`.
+@@ -34,7 +36,9 @@ Getting this wrong causes subtle bugs where `__init__` arguments silently disapp
+ 
+ ### Message Constraints
+ 
+-- A message MUST have either `content` (text) OR `tool_calls`, NEVER both simultaneously.
++- Half-duplex messages may contain both `content` (text) and `tool_calls`; the orchestrator preserves the text for the other participant without generating an extra response turn.
++- With `validate_communication=True`, a message MUST have either `content` OR `tool_calls`, NEVER both simultaneously.
++- Voice/full-duplex and solo modes may impose stricter message constraints.
+ - `AssistantMessage.is_tool_call()` returns `True` when `tool_calls` is non-empty.
+ - Tool calls are atomic — never chunk them in streaming agents.
+ 
+diff --git a/src/tau2/agent/README.md b/src/tau2/agent/README.md
+index f299f699..44e936a9 100644
+--- a/src/tau2/agent/README.md
++++ b/src/tau2/agent/README.md
+@@ -34,6 +34,8 @@ For turn-based agents. You must implement:
+ Input types: `UserMessage | ToolMessage | MultiToolMessage`
+ Output type: `AssistantMessage`
+ 
++`observe_message(message, state) -> StateType` adds an incoming message to the conversation history without generating a response. The orchestrator uses this method to preserve the text portion of a mixed text-and-tool-call message without adding another turn. The built-in implementation appends to `state.messages`; custom state layouts should override it. Without an override for a non-`messages` state, the orchestrator logs a warning and retains the legacy behavior for that participant.
++
+ ### FullDuplexAgent
+ 
+ For streaming / tick-based agents (e.g., voice). You must implement:
+diff --git a/src/tau2/agent/base/README.md b/src/tau2/agent/base/README.md
+index 418ebd07..b1ad1266 100644
+--- a/src/tau2/agent/base/README.md
++++ b/src/tau2/agent/base/README.md
+@@ -47,6 +47,9 @@ class HalfDuplexParticipant(ABC, Generic[InputMessageType, OutputMessageType, St
+     @abstractmethod
+     def get_init_state(self, message_history: Optional[list[Message]] = None) -> StateType:
+         """Get initial state."""
++
++    def observe_message(self, message: InputMessageType, state: StateType) -> StateType:
++        """Record an incoming message without generating a response."""
+     
+     def stop(self, message=None, state=None) -> None:
+         """Stop the participant (cleanup)."""
+diff --git a/src/tau2/agent/base/participant.py b/src/tau2/agent/base/participant.py
+index b8265b72..f7ffbfbc 100644
+--- a/src/tau2/agent/base/participant.py
++++ b/src/tau2/agent/base/participant.py
+@@ -73,6 +73,18 @@ class HalfDuplexParticipant(
+         """
+         raise NotImplementedError
+ 
++    def observe_message(self, message: InputMessageType, state: StateType) -> StateType:
++        """Record an incoming message without generating a response.
++
++        Participants must override this method to support receiving text from
++        a mixed text-and-tool-call message outside their normal response turn.
++        Unsupported custom participants retain their previous behavior.
++        """
++        logger.warning(
++            f"{self.__class__.__name__} cannot record mixed-message text; ignoring it"
++        )
++        return state
++
+     def stop(
+         self,
+         message: Optional[InputMessageType] = None,
+diff --git a/src/tau2/agent/base_agent.py b/src/tau2/agent/base_agent.py
+index 47f95ccb..dd15146f 100644
+--- a/src/tau2/agent/base_agent.py
++++ b/src/tau2/agent/base_agent.py
+@@ -72,6 +72,18 @@ class HalfDuplexAgent(
+         self.tools = tools
+         self.domain_policy = domain_policy
+ 
++    def observe_message(
++        self, message: ValidAgentInputMessage, state: AgentState
++    ) -> AgentState:
++        """Add an incoming message to the history without generating a response."""
++        if not hasattr(state, "messages"):
++            return super().observe_message(message, state)
++        if isinstance(message, MultiToolMessage):
++            state.messages.extend(message.tool_messages)
++        elif message is not None:
++            state.messages.append(message)
++        return state
++
+     def stop(
+         self,
+         message: Optional[ValidAgentInputMessage] = None,
+diff --git a/src/tau2/agent/llm_agent.py b/src/tau2/agent/llm_agent.py
+index 652974ff..dddea875 100644
+--- a/src/tau2/agent/llm_agent.py
++++ b/src/tau2/agent/llm_agent.py
+@@ -23,10 +23,10 @@ from tau2.utils.llm_utils import generate
+ 
+ AGENT_INSTRUCTION = """
+ You are a customer service agent that helps the user according to the <policy> provided below.
+-In each turn you can either:
++In each turn, you can do the following:
+ - Send a message to the user.
+ - Make a tool call.
+-You cannot do both at the same time.
++If needed, you may include both the message body and the tool call in the same message.
+ 
+ Try to be helpful and always follow the policy. Always make sure you generate valid JSON only.
+ """.strip()
+@@ -102,6 +102,13 @@ class LLMAgent(
+             messages=message_history,
+         )
+ 
++    def observe_message(
++        self, message: ValidAgentInputMessage, state: LLMAgentStateType
++    ) -> LLMAgentStateType:
++        if isinstance(message, UserMessage) and message.is_audio:
++            raise ValueError("User message cannot be audio. Use VoiceLLMAgent instead.")
++        return super().observe_message(message, state)
++
+     def generate_next_message(
+         self, message: ValidAgentInputMessage, state: LLMAgentStateType
+     ) -> tuple[AssistantMessage, LLMAgentStateType]:
+@@ -118,12 +125,7 @@ class LLMAgent(
+         """
+         Generate the next message from a user or tool message.
+         """
+-        if isinstance(message, UserMessage) and message.is_audio:
+-            raise ValueError("User message cannot be audio. Use VoiceLLMAgent instead.")
+-        if isinstance(message, MultiToolMessage):
+-            state.messages.extend(message.tool_messages)
+-        else:
+-            state.messages.append(message)
++        self.observe_message(message, state)
+         messages = state.system_messages + state.messages
+         assistant_message = generate(
+             model=self.llm,
+diff --git a/src/tau2/orchestrator/orchestrator.py b/src/tau2/orchestrator/orchestrator.py
+index eaf9537a..41d035f5 100644
+--- a/src/tau2/orchestrator/orchestrator.py
++++ b/src/tau2/orchestrator/orchestrator.py
+@@ -30,6 +30,9 @@ from tau2.environment.environment import Environment, EnvironmentInfo
+ from tau2.orchestrator.modes import CommunicationMode
+ from tau2.user.user_simulator import DummyUser, UserSimulator, UserState
+ from tau2.user.user_simulator_base import (
++    OUT_OF_SCOPE,
++    STOP,
++    TRANSFER,
+     HalfDuplexUser,
+     UserError,
+     is_valid_user_history_message,
+@@ -364,9 +367,11 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
+             - MultiToolMessage: Wraps multiple tool messages when multiple tool calls are made
+ 
+         Message Content Rules:
+-            1. Messages must contain EITHER text content OR tool calls, never both
+-            2. Messages cannot be empty (must have either text or tool calls)
+-            3. Tool calls must be followed by corresponding tool messages from the environment
++            1. Messages may contain both text content and tool calls
++            2. Text from a mixed message is observed by the recipient without an extra response turn
++            3. Messages cannot be empty (must have either text or tool calls)
++            4. Tool calls must be followed by corresponding tool messages from the environment
++            5. With communication validation enabled, messages must contain either text or tool calls, not both
+ 
+         Communication Flow:
+             - AGENT -> USER: Agent sends text response to user
+@@ -480,6 +485,53 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
+             f"user={self.user.__class__.__name__}"
+         )
+ 
++    @staticmethod
++    def _get_mixed_text_message(
++        message: Message,
++    ) -> Optional[AssistantMessage | UserMessage]:
++        """Extract observable text from a mixed message without its tool calls."""
++        if not isinstance(message, (AssistantMessage, UserMessage)):
++            return None
++        if not message.is_tool_call() or not message.has_text_content():
++            return None
++        if any(token in message.content for token in (STOP, TRANSFER, OUT_OF_SCOPE)):
++            return None
++        return message.model_copy(update={"tool_calls": None})
++
++    @classmethod
++    def _get_agent_history(cls, messages: list[Message]) -> list[Message]:
++        history = []
++        for message in messages:
++            if is_valid_agent_history_message(message):
++                history.append(message)
++            elif text_message := cls._get_mixed_text_message(message):
++                history.append(text_message)
++        return history
++
++    @classmethod
++    def _get_user_history(cls, messages: list[Message]) -> list[Message]:
++        history = []
++        for message in messages:
++            if is_valid_user_history_message(message):
++                history.append(message)
++            elif text_message := cls._get_mixed_text_message(message):
++                history.append(text_message)
++        return history
++
++    def _observe_mixed_text(self) -> None:
++        """Add mixed-message text to the recipient's history without a response."""
++        if self.validate_communication or self.done or self.solo_mode:
++            return
++        text_message = self._get_mixed_text_message(self.message)
++        if text_message is None:
++            return
++        if self.from_role == Role.USER:
++            self.agent_state = self.agent.observe_message(
++                text_message, self.agent_state
++            )
++        elif self.from_role == Role.AGENT:
++            self.user_state = self.user.observe_message(text_message, self.user_state)
++
+     def initialize(self):
+         """
+         Initialize the orchestrator.
+@@ -540,18 +592,15 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
+                 else:  # Last message is for the environment
+                     self.to_role = Role.ENV
+                 self.agent_state = self.agent.get_init_state(
+-                    message_history=[
+-                        msg
+-                        for msg in message_history
+-                        if is_valid_agent_history_message(msg)
+-                    ]
++                    message_history=self._get_agent_history(message_history)
++                )
++                user_history = (
++                    message_history
++                    if last_message.is_tool_call()
++                    else message_history[:-1]
+                 )
+                 self.user_state = self.user.get_init_state(
+-                    message_history=[
+-                        msg
+-                        for msg in message_history[:-1]
+-                        if is_valid_user_history_message(msg)
+-                    ]
++                    message_history=self._get_user_history(user_history)
+                 )
+                 self.message = last_message
+                 if self.agent.is_stop(last_message):
+@@ -565,18 +614,15 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
+                 else:  # Last message is for the environment
+                     self.to_role = Role.ENV
+                 self.user_state = self.user.get_init_state(
+-                    message_history=[
+-                        msg
+-                        for msg in message_history
+-                        if is_valid_user_history_message(msg)
+-                    ]
++                    message_history=self._get_user_history(message_history)
++                )
++                agent_history = (
++                    message_history
++                    if last_message.is_tool_call()
++                    else message_history[:-1]
+                 )
+                 self.agent_state = self.agent.get_init_state(
+-                    message_history=[
+-                        msg
+-                        for msg in message_history[:-1]
+-                        if is_valid_agent_history_message(msg)
+-                    ]
++                    message_history=self._get_agent_history(agent_history)
+                 )
+                 self.message = last_message
+                 self.done = UserSimulator.is_stop(last_message)
+@@ -588,34 +634,18 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
+                 if last_message.requestor == "assistant":
+                     self.to_role = Role.AGENT
+                     self.agent_state = self.agent.get_init_state(
+-                        message_history=[
+-                            msg
+-                            for msg in message_history[:-1]
+-                            if is_valid_agent_history_message(msg)
+-                        ]
++                        message_history=self._get_agent_history(message_history[:-1])
+                     )
+                     self.user_state = self.user.get_init_state(
+-                        message_history=[
+-                            msg
+-                            for msg in message_history
+-                            if is_valid_user_history_message(msg)
+-                        ]
++                        message_history=self._get_user_history(message_history)
+                     )
+                 else:
+                     self.to_role = Role.USER
+                     self.agent_state = self.agent.get_init_state(
+-                        message_history=[
+-                            msg
+-                            for msg in message_history
+-                            if is_valid_agent_history_message(msg)
+-                        ]
++                        message_history=self._get_agent_history(message_history)
+                     )
+                     self.user_state = self.user.get_init_state(
+-                        message_history=[
+-                            msg
+-                            for msg in message_history[:-1]
+-                            if is_valid_user_history_message(msg)
+-                        ]
++                        message_history=self._get_user_history(message_history[:-1])
+                     )
+                 self.message = last_message
+             else:
+@@ -853,6 +883,7 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
+             self.from_role = Role.USER
+             if user_msg.is_tool_call():
+                 self.to_role = Role.ENV
++                self._observe_mixed_text()
+             else:
+                 self.to_role = Role.AGENT
+         # USER/ENV -> AGENT
+@@ -872,6 +903,7 @@ class Orchestrator(BaseOrchestrator[AgentT, UserT, Message]):
+             self.from_role = Role.AGENT
+             if agent_msg.is_tool_call():
+                 self.to_role = Role.ENV
++                self._observe_mixed_text()
+             else:
+                 self.to_role = Role.USER
+                 # In solo mode, there is no user, so if the message is not a tool call and not a stop, then we end and report an agent error
+diff --git a/src/tau2/user/user_simulator.py b/src/tau2/user/user_simulator.py
+index 51ef4bba..fcb018f8 100644
+--- a/src/tau2/user/user_simulator.py
++++ b/src/tau2/user/user_simulator.py
+@@ -6,10 +6,8 @@ from tau2.agent.base.llm_config import LLMConfigMixin
+ from tau2.data_model.message import (
+     AssistantMessage,
+     Message,
+-    MultiToolMessage,
+     SystemMessage,
+     ToolCall,
+-    ToolMessage,
+     UserMessage,
+ )
+ from tau2.data_model.persona import PersonaConfig
+@@ -195,6 +193,15 @@ class UserSimulator(
+             or OUT_OF_SCOPE in message.content
+         )
+ 
++    def observe_message(
++        self, message: ValidUserInputMessage, state: UserStateType
++    ) -> UserStateType:
++        if isinstance(message, AssistantMessage) and message.is_audio:
++            raise ValueError(
++                "Assistant message cannot be audio. Use VoiceUserSimulator instead."
++            )
++        return super().observe_message(message, state)
++
+     def generate_next_message(
+         self, message: ValidUserInputMessage, state: UserStateType
+     ) -> Tuple[UserMessage, UserStateType]:
+@@ -215,20 +222,8 @@ class UserSimulator(
+         Returns:
+             The user message.
+         """
+-        if isinstance(message, AssistantMessage) and message.is_audio:
+-            raise ValueError(
+-                "Assistant message cannot be audio. Use VoiceUserSimulator instead."
+-            )
+         logger.debug(f"User responds to message: {message}")
+-        # Updating state with new message
+-        # Skip empty messages (e.g., empty chunks from streaming mode)
+-        if isinstance(message, MultiToolMessage):
+-            state.messages.extend(message.tool_messages)
+-        elif isinstance(message, ToolMessage):
+-            # ToolMessage always has content (tool response)
+-            state.messages.append(message)
+-        elif message.has_content() or message.is_tool_call():
+-            state.messages.append(message)
++        self.observe_message(message, state)
+         messages = state.system_messages + state.flip_roles()
+ 
+         # Generate response
+diff --git a/src/tau2/user/user_simulator_base.py b/src/tau2/user/user_simulator_base.py
+index 1daa1f6d..9e79a30b 100644
+--- a/src/tau2/user/user_simulator_base.py
++++ b/src/tau2/user/user_simulator_base.py
+@@ -140,6 +140,18 @@ class HalfDuplexUser(
+         self.instructions = instructions
+         self.tools = tools
+ 
++    def observe_message(
++        self, message: ValidUserInputMessage, state: UserStateType
++    ) -> UserStateType:
++        """Add an incoming message to the history without generating a response."""
++        if isinstance(message, MultiToolMessage):
++            state.messages.extend(message.tool_messages)
++        elif isinstance(message, ToolMessage):
++            state.messages.append(message)
++        elif message.has_content() or message.is_tool_call():
++            state.messages.append(message)
++        return state
++
+     def stop(
+         self,
+         message: Optional[ValidUserInputMessage] = None,

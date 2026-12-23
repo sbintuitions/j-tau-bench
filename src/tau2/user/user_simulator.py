@@ -6,10 +6,8 @@ from tau2.agent.base.llm_config import LLMConfigMixin
 from tau2.data_model.message import (
     AssistantMessage,
     Message,
-    MultiToolMessage,
     SystemMessage,
     ToolCall,
-    ToolMessage,
     UserMessage,
 )
 from tau2.data_model.persona import PersonaConfig
@@ -195,6 +193,15 @@ class UserSimulator(
             or OUT_OF_SCOPE in message.content
         )
 
+    def observe_message(
+        self, message: ValidUserInputMessage, state: UserStateType
+    ) -> UserStateType:
+        if isinstance(message, AssistantMessage) and message.is_audio:
+            raise ValueError(
+                "Assistant message cannot be audio. Use VoiceUserSimulator instead."
+            )
+        return super().observe_message(message, state)
+
     def generate_next_message(
         self, message: ValidUserInputMessage, state: UserStateType
     ) -> Tuple[UserMessage, UserStateType]:
@@ -215,20 +222,8 @@ class UserSimulator(
         Returns:
             The user message.
         """
-        if isinstance(message, AssistantMessage) and message.is_audio:
-            raise ValueError(
-                "Assistant message cannot be audio. Use VoiceUserSimulator instead."
-            )
         logger.debug(f"User responds to message: {message}")
-        # Updating state with new message
-        # Skip empty messages (e.g., empty chunks from streaming mode)
-        if isinstance(message, MultiToolMessage):
-            state.messages.extend(message.tool_messages)
-        elif isinstance(message, ToolMessage):
-            # ToolMessage always has content (tool response)
-            state.messages.append(message)
-        elif message.has_content() or message.is_tool_call():
-            state.messages.append(message)
+        self.observe_message(message, state)
         messages = state.system_messages + state.flip_roles()
 
         # Generate response

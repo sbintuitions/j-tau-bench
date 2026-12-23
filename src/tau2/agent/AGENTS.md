@@ -12,6 +12,8 @@
 | Half-duplex (turn-based text) | `HalfDuplexAgent` | `generate_next_message()` |
 | Full-duplex (streaming/voice) | `FullDuplexAgent` | `get_next_chunk()` |
 
+Half-duplex participants also provide `observe_message(message, state)`: it only updates the conversation history, without calling the LLM or generating a response. The orchestrator uses it to deliver the text portion of a mixed text-and-tool-call message while preserving the normal tool route. States without a `messages` history require a custom override.
+
 ### Constructor Contract
 
 Both base classes MUST accept: `__init__(self, tools: list[Tool], domain_policy: str)`.
@@ -34,7 +36,9 @@ Getting this wrong causes subtle bugs where `__init__` arguments silently disapp
 
 ### Message Constraints
 
-- A message MUST have either `content` (text) OR `tool_calls`, NEVER both simultaneously.
+- Half-duplex messages may contain both `content` (text) and `tool_calls`; the orchestrator preserves the text for the other participant without generating an extra response turn.
+- With `validate_communication=True`, a message MUST have either `content` OR `tool_calls`, NEVER both simultaneously.
+- Voice/full-duplex and solo modes may impose stricter message constraints.
 - `AssistantMessage.is_tool_call()` returns `True` when `tool_calls` is non-empty.
 - Tool calls are atomic — never chunk them in streaming agents.
 

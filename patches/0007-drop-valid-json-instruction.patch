@@ -1,0 +1,13 @@
+diff --git a/src/tau2/agent/llm_agent.py b/src/tau2/agent/llm_agent.py
+index dddea875..ab25498e 100644
+--- a/src/tau2/agent/llm_agent.py
++++ b/src/tau2/agent/llm_agent.py
+@@ -28,7 +28,7 @@ In each turn, you can do the following:
+ - Make a tool call.
+ If needed, you may include both the message body and the tool call in the same message.
+ 
+-Try to be helpful and always follow the policy. Always make sure you generate valid JSON only.
++Try to be helpful and always follow the policy.
+ """.strip()
+ 
+ SYSTEM_PROMPT = """

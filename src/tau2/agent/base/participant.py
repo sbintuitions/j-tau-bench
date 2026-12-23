@@ -73,6 +73,18 @@ class HalfDuplexParticipant(
         """
         raise NotImplementedError
 
+    def observe_message(self, message: InputMessageType, state: StateType) -> StateType:
+        """Record an incoming message without generating a response.
+
+        Participants must override this method to support receiving text from
+        a mixed text-and-tool-call message outside their normal response turn.
+        Unsupported custom participants retain their previous behavior.
+        """
+        logger.warning(
+            f"{self.__class__.__name__} cannot record mixed-message text; ignoring it"
+        )
+        return state
+
     def stop(
         self,
         message: Optional[InputMessageType] = None,

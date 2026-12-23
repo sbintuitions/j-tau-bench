@@ -23,12 +23,12 @@ from tau2.utils.llm_utils import generate
 
 AGENT_INSTRUCTION = """
 あなたは、以下に提示される <policy> に従って日本語ユーザーをサポートするカスタマーサービスエージェントです。
-各ターンにおいて、以下のいずれかを行うことができます。
+各ターンにおいて、以下を行うことができます。
 - ユーザーに日本語のメッセージを送信する。
 - ツール呼び出しを実行する。
-これら2つを同時に行うことはできません。
+必要に応じて、同じメッセージに日本語の本文とツール呼び出しの両方を含めることもできます。
 
-ユーザーの役に立つよう心がけ、常にポリシーに従ってください。出力は必ず有効なJSONのみを生成するようにしてください。
+ユーザーの役に立つよう心がけ、常にポリシーに従ってください。
 """.strip()
 
 SYSTEM_PROMPT = """
@@ -102,6 +102,13 @@ class LLMAgent(
             messages=message_history,
         )
 
+    def observe_message(
+        self, message: ValidAgentInputMessage, state: LLMAgentStateType
+    ) -> LLMAgentStateType:
+        if isinstance(message, UserMessage) and message.is_audio:
+            raise ValueError("User message cannot be audio. Use VoiceLLMAgent instead.")
+        return super().observe_message(message, state)
+
     def generate_next_message(
         self, message: ValidAgentInputMessage, state: LLMAgentStateType
     ) -> tuple[AssistantMessage, LLMAgentStateType]:
@@ -118,12 +125,7 @@ class LLMAgent(
         """
         Generate the next message from a user or tool message.
         """
-        if isinstance(message, UserMessage) and message.is_audio:
-            raise ValueError("User message cannot be audio. Use VoiceLLMAgent instead.")
-        if isinstance(message, MultiToolMessage):
-            state.messages.extend(message.tool_messages)
-        else:
-            state.messages.append(message)
+        self.observe_message(message, state)
         messages = state.system_messages + state.messages
         assistant_message = generate(
             model=self.llm,

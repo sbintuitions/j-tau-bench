@@ -34,6 +34,8 @@ For turn-based agents. You must implement:
 Input types: `UserMessage | ToolMessage | MultiToolMessage`
 Output type: `AssistantMessage`
 
+`observe_message(message, state) -> StateType` adds an incoming message to the conversation history without generating a response. The orchestrator uses this method to preserve the text portion of a mixed text-and-tool-call message without adding another turn. The built-in implementation appends to `state.messages`; custom state layouts should override it. Without an override for a non-`messages` state, the orchestrator logs a warning and retains the legacy behavior for that participant.
+
 ### FullDuplexAgent
 
 For streaming / tick-based agents (e.g., voice). You must implement:
